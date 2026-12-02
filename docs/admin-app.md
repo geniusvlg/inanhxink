@@ -88,6 +88,7 @@ raw S3 URLs for edit/delete flows.
   discount_from?: string;     // ISO timestamp
   discount_to?: string;       // ISO timestamp
   max_upload_images: number;  // per-product customer upload limit, default 15
+  sort_order: number;         // catalog order on that product's type page; lower first
 }
 ```
 
@@ -116,8 +117,13 @@ also refreshes product metadata by ID so existing cart items pick up changes.
 4. `PUT /api/admin/products/:id` with `is_active: true` + image URLs and optional `thumbnail_url`
 5. Rollback: delete product if upload fails
 
-### Reorder
+### Gallery reorder
 Gallery order is the `images` array order. In the product form, drag thumbnails to reorder, then save. `PUT /api/admin/products/:id` stores that array as-is. The storefront gallery and the fallback thumbnail (`images[0]` when `thumbnail_url` is empty) follow it.
+
+### Catalog order
+Each product type page (Thiệp, Khung Ảnh, …) lists products by `products.sort_order` ascending, then `id`. Editing, hiding, or toggling a product does not change that order. On the admin product page, ↑ / ↓ swaps a product with its neighbour and saves immediately via `PATCH /api/admin/products/reorder` (`{ id, direction: "up" | "down" }`). The caller needs that type's `update` permission. The move works across pages. New products are inserted at the front. Existing rows were backfilled from the old `updated_at DESC` order.
+
+The storefront default sort is this order (labeled **Mặc định**). **Mới nhất** orders by `created_at DESC`. Category, search, and related-product lists do not pass `type`, so they still order by `updated_at DESC`.
 
 ### Planned improvement — S3-first (Option 1: temp folder)
 - Generate a `temp-{uuid}` key client-side before product exists
@@ -130,7 +136,8 @@ Gallery order is the `images` array order. In the product form, drag thumbnails 
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/admin/products?type=&page=&limit=` | List products |
+| GET | `/api/admin/products?type=&page=&limit=` | List products, ordered by `sort_order ASC, id ASC` |
+| PATCH | `/api/admin/products/reorder` | Move one product up or down in its type-page order. Body `{ id, direction }` where direction is `up` or `down` |
 | GET | `/api/admin/products/:id` | Get product |
 | POST | `/api/admin/products` | Create product |
 | PUT | `/api/admin/products/:id` | Update product |

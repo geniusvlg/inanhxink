@@ -158,6 +158,7 @@ export default function ProductItemsPage({ type }: Props) {
   const [page, setPage]             = useState(1);
   const [total, setTotal]           = useState(0);
   const [limit, setLimit]           = useState(20);
+  const [movingId, setMovingId]     = useState<number | null>(null);
   const fileRef                     = useRef<HTMLInputElement>(null);
   const thumbnailRef                = useRef<HTMLInputElement>(null);
   const videoRef                    = useRef<HTMLInputElement>(null);
@@ -191,9 +192,9 @@ export default function ProductItemsPage({ type }: Props) {
     setForm(f => ({ ...f, price: minPrice, discount_price: null }));
   }, [variants]);
 
-  const load = (p = page, l = limit) => {
-    setLoading(true);
-    Promise.all([
+  const load = (p = page, l = limit, silent = false) => {
+    if (!silent) setLoading(true);
+    return Promise.all([
       productsApi.list(type, p, l),
       productCategoriesApi.list(),
     ])
@@ -202,8 +203,21 @@ export default function ProductItemsPage({ type }: Props) {
         setTotal(pr.data.total ?? 0);
         setCategories(cr.data.categories ?? []);
       })
-      .catch(() => { setProducts([]); setCategories([]); })
-      .finally(() => setLoading(false));
+      .catch(() => { if (!silent) { setProducts([]); setCategories([]); } })
+      .finally(() => { if (!silent) setLoading(false); });
+  };
+
+  const moveProduct = async (p: Product, direction: 'up' | 'down') => {
+    setMovingId(p.id);
+    try {
+      await productsApi.reorder(p.id, direction);
+      await load(page, limit, true);
+    } catch (err) {
+      captureException(err);
+      alert('Lỗi khi đổi thứ tự');
+    } finally {
+      setMovingId(null);
+    }
   };
 
   useEffect(() => { setPage(1); load(1, limit); }, [type]);
@@ -813,11 +827,17 @@ export default function ProductItemsPage({ type }: Props) {
         <h1 className="admin-page-title">{PAGE_TITLE[type]}</h1>
         {canCreate && <button className="btn-primary" onClick={openCreate}>+ Thêm mới</button>}
       </div>
+      {canUpdate && (
+        <p style={{ color: '#64748b', fontSize: '0.9rem', margin: '0 0 1rem' }}>
+          Dùng ↑ / ↓ để đổi thứ tự trên trang sản phẩm. Sửa nội dung sản phẩm không làm đổi thứ tự này.
+        </p>
+      )}
 
       <div className="admin-table-wrap">
         <table className="admin-table">
           <thead>
             <tr>
+              <th style={{ width: 108 }}>Thứ tự</th>
               <th>ID</th>
               <th>Ảnh</th>
               <th>Tên</th>
@@ -830,10 +850,36 @@ export default function ProductItemsPage({ type }: Props) {
           </thead>
           <tbody>
             {products.length === 0 && (
-              <tr><td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8', padding: '2rem' }}>Chưa có sản phẩm nào</td></tr>
+              <tr><td colSpan={9} style={{ textAlign: 'center', color: '#94a3b8', padding: '2rem' }}>Chưa có sản phẩm nào</td></tr>
             )}
-            {products.map(p => (
+            {products.map((p, idx) => {
+              const atStart = page === 1 && idx === 0;
+              const atEnd = idx === products.length - 1 && page * limit >= total;
+              return (
               <tr key={p.id}>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <span style={{ fontWeight: 700, color: '#475569', marginRight: 6 }}>
+                    {(page - 1) * limit + idx + 1}
+                  </span>
+                  {canUpdate && (
+                    <>
+                      <button
+                        className="btn-secondary"
+                        style={{ fontSize: '0.85rem', padding: '0.25rem 0.45rem', marginRight: 4 }}
+                        onClick={() => moveProduct(p, 'up')}
+                        disabled={movingId !== null || atStart}
+                        title="Lên một bậc"
+                      >↑</button>
+                      <button
+                        className="btn-secondary"
+                        style={{ fontSize: '0.85rem', padding: '0.25rem 0.45rem' }}
+                        onClick={() => moveProduct(p, 'down')}
+                        disabled={movingId !== null || atEnd}
+                        title="Xuống một bậc"
+                      >↓</button>
+                    </>
+                  )}
+                </td>
                 <td>{p.id}</td>
                 <td>
                   {productThumbnailUrl(p)
@@ -947,7 +993,8 @@ export default function ProductItemsPage({ type }: Props) {
                   {canDelete && <button className="btn-danger"    onClick={() => handleDelete(p)}>Xoá</button>}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
