@@ -5,14 +5,14 @@ export interface FilterState {
   category_ids: number[];
   min_price: string;
   max_price: string;
-  sort: 'newest' | 'price_asc' | 'price_desc';
+  sort: 'default' | 'newest' | 'price_asc' | 'price_desc';
 }
 
 export const DEFAULT_FILTERS: FilterState = {
   category_ids: [],
   min_price: '',
   max_price: '',
-  sort: 'newest',
+  sort: 'default',
 };
 
 interface Props {
@@ -24,6 +24,7 @@ interface Props {
 }
 
 const SORT_OPTIONS: { value: FilterState['sort']; label: string }[] = [
+  { value: 'default',    label: 'Mặc định' },
   { value: 'newest',     label: 'Mới nhất' },
   { value: 'price_asc',  label: 'Giá tăng dần' },
   { value: 'price_desc', label: 'Giá giảm dần' },
@@ -36,7 +37,7 @@ export default function ProductFilter({ categories, filters, onChange, resultCou
     filters.category_ids.length +
     (filters.min_price ? 1 : 0) +
     (filters.max_price ? 1 : 0) +
-    (filters.sort !== 'newest' ? 1 : 0);
+    (filters.sort !== 'default' ? 1 : 0);
 
   const toggleCategory = (id: number) => {
     const ids = filters.category_ids.includes(id)

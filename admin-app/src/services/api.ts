@@ -192,6 +192,8 @@ export const productsApi = {
   cancelVideoJob: (id: number, jobId: number) =>
     api.post(`/api/admin/products/${id}/video/jobs/${jobId}/cancel`),
   delete:    (id: number)                => api.delete(`/api/admin/products/${id}`),
+  reorder:   (id: number, direction: 'up' | 'down') =>
+    api.patch('/api/admin/products/reorder', { id, direction }),
   // Featured-on-home — admin-curated set displayed on the public /home page.
   listFeaturedOnHome: () => api.get('/api/admin/products/featured-on-home'),
   reorderFeaturedOnHome: (items: { id: number; sort_order: number }[]) =>

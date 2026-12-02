@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"inanhxink/backend-golang/internal/config"
 	"inanhxink/backend-golang/internal/handlers"
@@ -56,7 +57,7 @@ func ListProducts(w http.ResponseWriter, r *http.Request) {
 	countRow.Scan(&total) //nolint
 
 	rows, err := config.DB.Query(context.Background(),
-		fmt.Sprintf(`%s %s GROUP BY p.id ORDER BY p.updated_at DESC, p.created_at DESC LIMIT $%d OFFSET $%d`,
+		fmt.Sprintf(`%s %s GROUP BY p.id ORDER BY p.sort_order ASC, p.id ASC LIMIT $%d OFFSET $%d`,
 			productSelectWithCategories, where, idx, idx+1),
 		append(params, limit, offset)...)
 	if err != nil {
@@ -117,6 +118,112 @@ func ReorderFeaturedProducts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handlers.OK(w, map[string]any{"success": true})
+}
+
+// PATCH /api/admin/products/reorder
+// Body: { "id": 1, "direction": "up" | "down" }
+// Swaps the product with its neighbour in the type-page catalog order.
+func ReorderProduct(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID        int    `json:"id"`
+		Direction string `json:"direction"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == 0 {
+		handlers.BadRequest(w, "id required")
+		return
+	}
+	if body.Direction != "up" && body.Direction != "down" {
+		handlers.BadRequest(w, "direction must be up or down")
+		return
+	}
+
+	var productType string
+	err := config.DB.QueryRow(context.Background(),
+		`SELECT type FROM products WHERE id = $1 AND is_draft = false`, body.ID).
+		Scan(&productType)
+	if err == pgx.ErrNoRows {
+		handlers.NotFound(w)
+		return
+	}
+	if err != nil {
+		handlers.InternalError(w, err)
+		return
+	}
+	if !allowProductAction(w, r, productType, "update") {
+		return
+	}
+
+	tx, err := config.DB.Begin(context.Background())
+	if err != nil {
+		handlers.InternalError(w, err)
+		return
+	}
+	defer tx.Rollback(context.Background()) //nolint
+
+	rows, err := tx.Query(context.Background(), `
+		SELECT id FROM products
+		WHERE type = $1 AND is_draft = false
+		ORDER BY sort_order ASC, id ASC
+		FOR UPDATE`, productType)
+	if err != nil {
+		handlers.InternalError(w, err)
+		return
+	}
+	ids := make([]int, 0)
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			handlers.InternalError(w, err)
+			return
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		handlers.InternalError(w, err)
+		return
+	}
+	rows.Close()
+
+	idx := -1
+	for i, id := range ids {
+		if id == body.ID {
+			idx = i
+			break
+		}
+	}
+	target := idx - 1
+	if body.Direction == "down" {
+		target = idx + 1
+	}
+	if idx < 0 || target < 0 || target >= len(ids) {
+		handlers.OK(w, map[string]any{"success": true, "moved": false})
+		return
+	}
+	ids[idx], ids[target] = ids[target], ids[idx]
+	for i, id := range ids {
+		if _, err := tx.Exec(context.Background(),
+			`UPDATE products SET sort_order = $1 WHERE id = $2`, i+1, id); err != nil {
+			handlers.InternalError(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		handlers.InternalError(w, err)
+		return
+	}
+	handlers.OK(w, map[string]any{"success": true, "moved": true})
+}
+
+// nextCatalogSortOrder is one less than the current minimum for this type,
+// so a newly created product shows first until an admin moves it.
+func nextCatalogSortOrder(tx pgx.Tx, productType string) (int, error) {
+	var n int
+	err := tx.QueryRow(context.Background(),
+		`SELECT COALESCE(MIN(sort_order), 1) - 1 FROM products WHERE type = $1`,
+		productType).Scan(&n)
+	return n, err
 }
 
 // GET /api/admin/products/:id
@@ -196,11 +303,16 @@ func ReserveProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(context.Background()) //nolint
+	sortOrder, err := nextCatalogSortOrder(tx, body.Type)
+	if err != nil {
+		handlers.InternalError(w, err)
+		return
+	}
 	var productID int
 	if err := tx.QueryRow(context.Background(), `
-		INSERT INTO products (name, type, price, images, is_active, is_draft)
-		VALUES ($1, $2, 0, '[]', false, true) RETURNING id`,
-		body.Name, body.Type).Scan(&productID); err != nil {
+		INSERT INTO products (name, type, price, images, is_active, is_draft, sort_order)
+		VALUES ($1, $2, 0, '[]', false, true, $3) RETURNING id`,
+		body.Name, body.Type, sortOrder).Scan(&productID); err != nil {
 		handlers.InternalError(w, err)
 		return
 	}
@@ -238,6 +350,12 @@ func CreateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(context.Background()) //nolint
 
+	catalogSort, err := nextCatalogSortOrder(tx, productType)
+	if err != nil {
+		handlers.InternalError(w, err)
+		return
+	}
+
 	homeSortOrder := 0
 	if isFeaturedOnHome {
 		tx.QueryRow(context.Background(), //nolint
@@ -274,12 +392,12 @@ func CreateProduct(w http.ResponseWriter, r *http.Request) {
 	rows, err := tx.Query(context.Background(), `
 		INSERT INTO products (name, description, price, images, thumbnail_url, type, is_active, is_best_seller,
 			watermark_enabled, tiktok_url, instagram_url, discount_price, discount_from, discount_to,
-			is_featured_on_home, home_sort_order, max_upload_images)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+			is_featured_on_home, home_sort_order, max_upload_images, sort_order)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
 		name, body["description"], price, images, thumbnailURL, productType, isActive, isBestSeller,
 		watermarkEnabled, body["tiktok_url"], body["instagram_url"],
 		body["discount_price"], body["discount_from"], body["discount_to"],
-		isFeaturedOnHome, homeSortOrder, maxUploadImages)
+		isFeaturedOnHome, homeSortOrder, maxUploadImages, catalogSort)
 	if err != nil {
 		handlers.InternalError(w, err)
 		return

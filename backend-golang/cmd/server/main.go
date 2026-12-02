@@ -214,6 +214,7 @@ func main() {
 			r.Route("/products", func(r chi.Router) {
 				r.With(middleware.RequirePermission("featured.view")).Get("/featured-on-home", adminHandlers.ListFeaturedProducts)
 				r.With(middleware.RequirePermission("featured.update")).Patch("/featured-on-home/reorder", adminHandlers.ReorderFeaturedProducts)
+				r.Patch("/reorder", adminHandlers.ReorderProduct)
 				r.Get("/", adminHandlers.ListProducts)
 				r.Post("/check-name", adminHandlers.CheckProductName)
 				r.Post("/reserve", adminHandlers.ReserveProduct)

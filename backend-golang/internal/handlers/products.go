@@ -72,12 +72,19 @@ func ListProducts(w http.ResponseWriter, r *http.Request) {
 
 	where := "WHERE " + strings.Join(conditions, " AND ")
 
+	// Type pages follow the admin catalog order. Lists without a type
+	// (category, search, related products) stay on updated_at.
 	orderBy := "ORDER BY p.updated_at DESC, p.created_at DESC"
+	if q.Get("type") != "" {
+		orderBy = "ORDER BY p.sort_order ASC, p.id ASC"
+	}
 	switch q.Get("sort") {
+	case "newest":
+		orderBy = "ORDER BY p.created_at DESC, p.id DESC"
 	case "price_asc":
-		orderBy = "ORDER BY p.price ASC, p.updated_at DESC"
+		orderBy = "ORDER BY p.price ASC, p.sort_order ASC, p.id ASC"
 	case "price_desc":
-		orderBy = "ORDER BY p.price DESC, p.updated_at DESC"
+		orderBy = "ORDER BY p.price DESC, p.sort_order ASC, p.id ASC"
 	}
 
 	countRow := config.DB.QueryRow(
@@ -176,9 +183,9 @@ func GetProduct(w http.ResponseWriter, r *http.Request) {
 
 	// Every product view bumps the sold counter by 1 (best-effort; a failure
 	// here must not block serving the product). trg_products_updated_at
-	// (V63) intentionally ignores sold_count-only changes so a view never
-	// bumps updated_at and reshuffles list ordering (which defaults to
-	// ORDER BY updated_at DESC).
+	// ignores sold_count-only and sort_order-only changes so a view never
+	// bumps updated_at. Type pages order by sort_order; other lists still
+	// use updated_at.
 	var newSold int64
 	if err := config.DB.QueryRow(context.Background(),
 		`UPDATE products SET sold_count = sold_count + 1 WHERE id = $1 RETURNING sold_count`,
